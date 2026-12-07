@@ -282,7 +282,7 @@ class SpeechService:
         return False
 
     def _on_eos(self, _bus, _message, cancel_event: threading.Event) -> None:
-        if not self._is_current(cancel_event):
+        if not self._is_current(cancel_event) or self._finished:
             return
         self._finished = True
         self._finish_media()
@@ -296,7 +296,7 @@ class SpeechService:
         self._emit_error_for(error.message, cancel_event)
 
     def _emit_error_for(self, message: str, cancel_event: threading.Event) -> bool:
-        if not self._is_current(cancel_event):
+        if not self._is_current(cancel_event) or self._finished:
             return False
         self._finished = True
         self._finish_media()
