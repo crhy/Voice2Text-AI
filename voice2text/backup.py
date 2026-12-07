@@ -124,6 +124,19 @@ PI_INSTRUCTION_FILES = {
 }
 PI_RESOURCE_DIRS = {"extensions", "skills", "prompts", "themes"}
 
+# The OpenCode-era selection API (issue #26 switched backups to the pi agent
+# directory, but the backup guards still pin this file-selection behaviour).
+OPENCODE_SKIP_DIRS = {
+    "node_modules",
+    "pnpm-store",
+    "bun",
+    ".git",
+    ".vercel",
+    "logs",
+    "cache",
+}
+OPENCODE_SKIP_SUFFIXES = {".log", ".db", ".sqlite", ".sqlite3", ".lock"}
+
 GPG_PATH = shutil.which("gpg")
 GPG2_PATH = shutil.which("gpg2")
 
@@ -325,6 +338,7 @@ class BackupPaths:
     ollama_config: Path | None = None
     v2t_config: Path | None = None
     pi_agent_dir: Path | None = None
+    opencode_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if self.ollama_models is None:
@@ -338,6 +352,8 @@ class BackupPaths:
             self.pi_agent_dir = (
                 Path(env_dir).expanduser() if env_dir else self.home / ".pi" / "agent"
             )
+        if self.opencode_dir is None:
+            self.opencode_dir = self.home / ".config" / "opencode"
 
 
 @dataclass
@@ -498,6 +514,27 @@ def _pi_agent_config_files(paths: BackupPaths) -> list[Path]:
     return found
 
 
+def _opencode_config_files(paths: BackupPaths) -> list[Path]:
+    found: list[Path] = []
+    root = paths.opencode_dir
+    if root is None or not root.is_dir():
+        return found
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        parts = path.relative_to(root).parts
+        if any(part in OPENCODE_SKIP_DIRS for part in parts[:-1]):
+            continue
+        name = path.name
+        if path.suffix.lower() in OPENCODE_SKIP_SUFFIXES:
+            continue
+        if name.startswith("opencode") and name.lower().endswith((".json", ".jsonc")):
+            found.append(path)
+        elif name == "auth.json":
+            found.append(path)
+    return found
+
+
 def build_inventory(
     paths: BackupPaths | None = None, hash_blobs: bool = True
 ) -> tuple[list[InvItem], list[ModelInfo], list[str]]:
@@ -563,6 +600,8 @@ def _tar_member_name(item: InvItem) -> str:
         label = item.name.split(":", 1)[1]
         if label.startswith("pi:"):
             return f"{ITEMS_TAR_PREFIX}.pi/agent/{label.split(':', 1)[1]}"
+        if label.startswith("opencode:"):
+            return f"{ITEMS_TAR_PREFIX}.config/opencode/{label.split(':', 1)[1]}"
         if label == "voice2text":
             return f"{ITEMS_TAR_PREFIX}.config/voice2text-ai/config.json"
         if label == "ollama":
