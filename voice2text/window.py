@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 import time
@@ -21,6 +22,17 @@ from .dictation import DictationController  # noqa: E402
 from .hardware import GpuUsage, detect_available_model_memory_gb, sample_gpu_usage, suggest_models  # noqa: E402
 from .installer import InstallerError, install_ollama  # noqa: E402
 from .ollama import OllamaClient, OllamaError, strip_reasoning  # noqa: E402
+from .pi_agent import (  # noqa: E402
+    AuditLog,
+    PiAgentError,
+    PlanStore,
+    continuation_argv,
+    parse_reply_text,
+    project_allowed,
+    read_only_status,
+    run_continuation,
+    suggested_next_actions,
+)
 from .speech import SpeechService  # noqa: E402
 from .transcription import WhisperService  # noqa: E402
 
@@ -52,6 +64,9 @@ CONVERSATION_SYSTEM_PROMPT = (
 # requirement keeps a cough from killing the reply.
 BARGE_IN_GRACE_SECONDS = 0.6
 BARGE_IN_STREAK = 3
+# pi continuation: one supervised run at a time, time-bounded, and only
+# ever inside the directories the user listed in Preferences.
+PI_RUN_TIMEOUT_SECONDS = 600.0
 
 
 def idle(callback: Callable, *args) -> None:
@@ -138,6 +153,14 @@ class MainWindow(Adw.ApplicationWindow):
         self._has_gpu = False
         self._gpu_poll_stop: threading.Event | None = None
         self._model_combo_updating = False
+        # pi continuation state: the plan/checkpoint store, the audit
+        # log, and the kill switch for the one supervised run at a time.
+        self.pi_plan = PlanStore()
+        self.pi_audit = AuditLog()
+        self.pi_stop: threading.Event | None = None
+        self._pi_running = False
+        self._pi_paused = False
+        self._pi_status_generation = 0
 
         self._build_ui()
         self._install_actions()
@@ -181,6 +204,8 @@ class MainWindow(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Preferences", "win.preferences")
         menu.append("Keyboard Shortcuts", "win.shortcuts")
+        menu.append("pi status", "win.pi-status")
+        menu.append("pi continue", "win.pi-continue")
         menu.append("About Voice2Text AI", "app.about")
         menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
         header.pack_end(menu_button)
@@ -277,6 +302,14 @@ class MainWindow(Adw.ApplicationWindow):
         self.stop_button.connect("clicked", lambda *_: self.stop_current_work())
         action_bar.pack_end(self.stop_button)
 
+        self.pi_button = Gtk.Button(label="pi")
+        self.pi_button.set_tooltip_text(
+            "Run one supervised pi continuation in the allowed project"
+        )
+        self.pi_button.set_sensitive(self.settings.pi_enabled)
+        self.pi_button.connect("clicked", lambda *_: self.continue_with_pi())
+        action_bar.pack_end(self.pi_button)
+
     def _build_editor(self, title: str, *, editable: bool, transcript: bool) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_margin_top(6)
@@ -321,6 +354,8 @@ class MainWindow(Adw.ApplicationWindow):
             "copy": self.copy_transcript,
             "copy-response": self.copy_response,
             "clear": self.clear_all,
+            "pi-status": self.show_pi_status,
+            "pi-continue": self.continue_with_pi,
         }
         for name, callback in actions.items():
             action = Gio.SimpleAction.new(name, None)
@@ -884,6 +919,10 @@ class MainWindow(Adw.ApplicationWindow):
     def _auto_stop_recording(self) -> bool:
         if self.listening:
             self.stop_recording()
+        # The one automatic hook: a transcript that finished by itself can
+        # hand its next step to pi. Needs both switches on, and still
+        # passes every allowlist check a manual press passes.
+        self._maybe_auto_continue()
         return False
 
     def _capture_error(self, error: str) -> bool:
@@ -1432,6 +1471,207 @@ class MainWindow(Adw.ApplicationWindow):
         self._toast(error)
         return False
 
+    # --- pi continuation -------------------------------------------------
+
+    def show_pi_status(self) -> None:
+        """Read-only pi status plus suggested next actions.
+
+        The only commands this can run are git's own inspection commands, and
+        only for a project inside the allowlist; the result is text in the
+        response pane, never an action on the project.
+        """
+        if self._pi_running:
+            self._toast("A pi run is already in progress.")
+            return
+        project = self.settings.pi_project
+        if not project:
+            self._set_text(
+                self.response_view,
+                "pi continuation is off: no project is set.\n"
+                "Pick one in Preferences → pi continuation, together with the directories it may work in.",
+            )
+            self._set_status("pi status: no project set.")
+            return
+        if not project_allowed(project, self.settings.pi_allowed_dirs):
+            allowed = ", ".join(self.settings.pi_allowed_dirs) or "(none)"
+            self._set_text(
+                self.response_view,
+                f"pi: {project} is not inside an allowed directory.\n"
+                f"Allowed directories: {allowed}\n"
+                "Nothing was run.",
+            )
+            self._set_status("pi status: project not allowed.")
+            self.pi_audit.record("status-refused", detail=f"project={project}")
+            return
+
+        self._set_status("Checking pi status…", busy=True)
+        self._pi_status_generation += 1
+        generation = self._pi_status_generation
+        transcript = self._get_text(self.transcript_view)
+        allowed_dirs = list(self.settings.pi_allowed_dirs)
+
+        def worker() -> None:
+            status = read_only_status(project, allowed_dirs=allowed_dirs)
+            suggestions = suggested_next_actions(status, transcript)
+            idle(self._apply_pi_status, status, suggestions, generation)
+
+        threading.Thread(target=worker, name="pi-status", daemon=True).start()
+
+    def _apply_pi_status(self, status, suggestions: list[str], generation: int) -> bool:
+        if generation != self._pi_status_generation:
+            return False
+        lines = [f"Project: {status.project}"]
+        if status.error:
+            lines.append(f"Status: {status.error}")
+        else:
+            lines.append(f"Branch: {status.branch or '(no commits yet)'}")
+            if status.dirty:
+                lines.append(f"Changes: {len(status.changed_files)} uncommitted file(s)")
+            else:
+                lines.append("Changes: clean")
+            if status.recent_commits:
+                lines.append("Recent commits:")
+                lines.extend(f"  - {commit}" for commit in status.recent_commits)
+            if status.diffstat:
+                lines.append(f"Unstaged diff: {status.diffstat.splitlines()[-1]}")
+        lines.append("")
+        lines.append("Suggested next actions:")
+        lines.extend(f"  - {line}" for line in suggestions)
+        self._set_text(self.response_view, "\n".join(lines))
+        self._set_status("pi status ready (read-only).")
+        self.pi_audit.record("status", detail=f"project={status.project}")
+        return False
+
+    def continue_with_pi(self, *, auto: bool = False) -> None:
+        """Run one supervised continuation of the project through the pi CLI.
+
+        Gated twice: the feature must be enabled, and the project must sit
+        inside the allowlist. The automatic hook (``auto``) additionally needs
+        the auto-run switch. Either way the run is killable, time-bounded,
+        audited, checkpointed, and never trusts project-local files.
+        """
+        if auto and not self.settings.pi_auto_run:
+            return
+        if not self.settings.pi_enabled:
+            if not auto:
+                self._toast("pi continuation is off — turn it on in Preferences → pi continuation first.")
+                self._set_status("pi continuation is off.")
+            return
+        if self._pi_running:
+            if not auto:
+                self._toast("A pi run is already in progress.")
+            return
+
+        project = self.settings.pi_project
+        allowed_dirs = list(self.settings.pi_allowed_dirs)
+        if not project or not project_allowed(project, allowed_dirs):
+            if not auto:
+                self._toast("The pi project is not inside an allowed directory — nothing was run.")
+            self._set_status("pi continuation refused: project not allowed.")
+            self.pi_audit.record("run-refused", detail=f"project={project or '(unset)'}")
+            return
+
+        message = self._get_text(self.transcript_view)
+        if not message:
+            if not auto:
+                self._toast("Say or type the next step first.")
+            return
+
+        stop_event = threading.Event()
+        self.pi_stop = stop_event
+        self._pi_running = True
+        self._pi_paused = False
+        self.pi_button.set_sensitive(False)
+
+        plan = self.pi_plan.load()
+        steps = plan.get("steps") or [message]
+        session = plan.get("session_id", "")
+        self.pi_plan.save(project=project, steps=steps, session_id=session)
+
+        # pi has no ``--dir``: the working directory ``run_continuation`` sets
+        # is what places the run inside the allowed project. The run is also
+        # ephemeral (``--no-session``), so pi's own context is not carried over
+        # between steps — the plan file is what remembers them, and the session
+        # id of each run is still recorded for traceability.
+        argv = continuation_argv(
+            message,
+            provider=self.settings.pi_provider,
+            model=self.settings.pi_model,
+        )
+        self.pi_audit.record("run", argv=argv, detail=f"project={project}")
+        self._set_text(self.response_view, "")
+        self._set_status("pi running…", busy=True)
+
+        def worker() -> None:
+            try:
+                result = run_continuation(
+                    argv,
+                    cwd=project,
+                    timeout=PI_RUN_TIMEOUT_SECONDS,
+                    stop_event=stop_event,
+                    allowed_dirs=allowed_dirs,
+                )
+            except PiAgentError as exc:
+                idle(self._on_pi_error, str(exc), message)
+                return
+            idle(self._on_pi_finished, result, message)
+
+        threading.Thread(target=worker, name="pi-continuation", daemon=True).start()
+
+    def _maybe_auto_continue(self) -> None:
+        """Automatic hook: it only ever calls the fully gated continuation."""
+        self.continue_with_pi(auto=True)
+
+    def _on_pi_finished(self, result, step: str) -> bool:
+        self._pi_running = False
+        self.pi_stop = None
+        self._pi_paused = False
+        self.pi_button.set_sensitive(True)
+
+        if result.stopped:
+            outcome = "stopped"
+            self._set_status("pi paused.")
+            self._toast("Paused — nothing runs again until you press pi.")
+        elif result.timed_out:
+            outcome = "timed-out"
+            self._set_status("pi run timed out.")
+        elif result.returncode != 0:
+            outcome = "failed"
+            self._set_status("pi run failed.")
+        else:
+            outcome = "finished"
+            self._set_status("pi run complete.")
+
+        body = parse_reply_text(result.stdout)
+        if result.stderr:
+            body = f"{body}\n{result.stderr}".strip() if body else result.stderr
+        self._set_text(self.response_view, body or "(pi produced no output)")
+
+        self.pi_plan.checkpoint(
+            project=self.settings.pi_project,
+            step=step,
+            session_id=result.session_id,
+            status=outcome,
+        )
+        self.pi_audit.record(
+            outcome,
+            detail=f"exit={result.returncode} session={result.session_id or '(none)'}",
+        )
+        return False
+
+    def _on_pi_error(self, error: str, step: str) -> bool:
+        self._pi_running = False
+        self.pi_stop = None
+        self.pi_button.set_sensitive(True)
+        self._toast(error)
+        self._set_text(self.response_view, f"pi did not run.\n{error}")
+        self._set_status("pi continuation failed.")
+        self.pi_plan.checkpoint(
+            project=self.settings.pi_project, step=step, status="error"
+        )
+        self.pi_audit.record("error", detail=error[:120])
+        return False
+
     def stop_current_work(self) -> None:
         if self.listening:
             self.stop_recording()
@@ -1439,11 +1679,17 @@ class MainWindow(Adw.ApplicationWindow):
             self.stop_conversation_mode()
         if self._installing:
             self._install_cancel.set()
+        # Pause also kills the supervised pi run: the child process is
+        # terminated, and the status line says "Paused" rather than pretending
+        # the work finished.
+        if self._pi_running and self.pi_stop is not None:
+            self.pi_stop.set()
+            self._pi_paused = True
         self.query_cancel.set()
         self._query_generation += 1
         self.speech.stop()
         self.ask_button.set_sensitive(True)
-        self._set_status("Stopped.")
+        self._set_status("Paused." if self._pi_paused else "Stopped.")
 
     @staticmethod
     def _gtk_theme_prefers_dark() -> bool:
@@ -1569,6 +1815,58 @@ class MainWindow(Adw.ApplicationWindow):
         ai_group.add(manage_row)
         dialog.add(ai_page)
 
+        pi_page = Adw.PreferencesPage(title="pi continuation", icon_name="system-run-symbolic")
+        pi_page.set_description(
+            "Hand one supervised step of a project to the pi coding agent. Off by default."
+        )
+        pi_group = Adw.PreferencesGroup(
+            description=(
+                "Runs stay inside the directories you allow, are written to an audit log, "
+                "can be paused at any time, and never trust project-local files.",
+            ),
+        )
+        pi_page.add(pi_group)
+
+        enabled_row = Adw.SwitchRow(
+            title="Continue projects with pi",
+            subtitle="Off means no pi run can start",
+        )
+        enabled_row.set_active(self.settings.pi_enabled)
+        pi_group.add(enabled_row)
+
+        auto_row = Adw.SwitchRow(
+            title="Continue automatically when a transcript finishes",
+            subtitle="Needs the switch above too, and still only inside the allowed directories",
+        )
+        auto_row.set_active(self.settings.pi_auto_run)
+        pi_group.add(auto_row)
+
+        project_row = Adw.EntryRow(title="Project to continue")
+        project_row.set_text(self.settings.pi_project)
+        pi_group.add(project_row)
+
+        dirs_row = Adw.EntryRow(
+            title="Allowed project directories",
+            subtitle="Separated by ':' — an empty list means nothing may be touched",
+        )
+        dirs_row.set_text(os.pathsep.join(self.settings.pi_allowed_dirs))
+        pi_group.add(dirs_row)
+
+        model_row = Adw.EntryRow(
+            title="pi model",
+            subtitle="as pi names it — blank uses its default",
+        )
+        model_row.set_text(self.settings.pi_model)
+        pi_group.add(model_row)
+
+        provider_row = Adw.EntryRow(
+            title="pi provider",
+            subtitle="only needed when the model name is ambiguous",
+        )
+        provider_row.set_text(self.settings.pi_provider)
+        pi_group.add(provider_row)
+        dialog.add(pi_page)
+
         conversation_page = Adw.PreferencesPage(title="Conversation mode", icon_name="microphone-sensitivity-muted-symbolic")
         conversation_page.set_description("Hands-free exchanges: say the wake word, then your question.")
         conversation_group = Adw.PreferencesGroup(
@@ -1612,6 +1910,11 @@ class MainWindow(Adw.ApplicationWindow):
             wake_word_row,
             voice_row,
             rate_row,
+            enabled_row,
+            auto_row,
+            project_row,
+            dirs_row,
+            model_row,
         )
         dialog.present(self)
 
@@ -1627,6 +1930,11 @@ class MainWindow(Adw.ApplicationWindow):
         wake_word_row,
         voice_row,
         rate_row,
+        enabled_row,
+        auto_row,
+        project_row,
+        dirs_row,
+        model_row,
     ) -> None:
         new_whisper = WHISPER_MODELS[whisper_row.get_selected()]
         if self.devices:
@@ -1641,8 +1949,17 @@ class MainWindow(Adw.ApplicationWindow):
         self.settings.appearance = APPEARANCE_VALUES[appearance_row.get_selected()]
         self.settings.tts_voice = TTS_VOICES[voice_row.get_selected()][1]
         self.settings.tts_rate = int(rate_row.get_value())
+        self.settings.pi_enabled = enabled_row.get_active()
+        self.settings.pi_auto_run = auto_row.get_active()
+        self.settings.pi_project = project_row.get_text().strip()
+        self.settings.pi_allowed_dirs = [
+            part.strip() for part in dirs_row.get_text().split(os.pathsep) if part.strip()
+        ]
+        self.settings.pi_model = model_row.get_text().strip()
+        self.settings.pi_provider = provider_row.get_text().strip()
         self.config_store.save(self.settings)
         self._apply_appearance()
+        self.pi_button.set_sensitive(self.settings.pi_enabled)
         if new_whisper != self.settings.whisper_model:
             self._load_whisper(new_whisper)
         self._refresh_ollama_models()
