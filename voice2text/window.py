@@ -32,7 +32,7 @@ from .actions import (  # noqa: E402
     match_action,
     plan,
 )
-from .audio import AudioCapture, AudioDevice  # noqa: E402
+from .audio import AudioCapture, AudioDevice, select_device  # noqa: E402
 from .catalog import CatalogUnavailable, load_catalog, refresh_and_cache, refresh_due  # noqa: E402
 from .config import ConfigStore  # noqa: E402
 from .conversation import ConversationController  # noqa: E402
@@ -491,33 +491,30 @@ class MainWindow(Adw.ApplicationWindow):
         try:
             self.devices = self.audio.list_devices()
             if self.devices:
-                selected = next(
-                    (device for device in self.devices if device.identifier == self.settings.microphone_id),
-                    None,
+                selection = select_device(
+                    self.devices,
+                    self.settings.microphone_id,
+                    self.settings.microphone_name,
                 )
-                if selected is None and self.settings.microphone_name:
-                    saved_name = self.settings.microphone_name.casefold()
-                    selected = next(
-                        (device for device in self.devices if device.name.casefold() == saved_name),
-                        None,
-                    )
-                if selected is None:
+                if selection is None:
                     # Only ever fall back to the first device when nothing was
                     # ever chosen. A saved choice that matches nothing is most
                     # likely a microphone that is away, not a stale profile:
                     # overwriting it would silently send capture somewhere else
-                    # (and on a PipeWire desktop, nowhere good).
+                    # (and on a PipeWire desktop, nowhere good). The stored
+                    # choice is left untouched instead, so a later launch can
+                    # match it again once the device returns.
                     if not self.settings.microphone_id and not self.settings.microphone_name:
-                        selected = self.devices[0]
+                        selection = self.devices[0]
                     else:
                         self._toast("Your chosen microphone is not available. Pick one from the list.")
                         return
                 if (
-                    self.settings.microphone_id != selected.identifier
-                    or self.settings.microphone_name != selected.name
+                    self.settings.microphone_id != selection.identifier
+                    or self.settings.microphone_name != selection.name
                 ):
-                    self.settings.microphone_id = selected.identifier
-                    self.settings.microphone_name = selected.name
+                    self.settings.microphone_id = selection.identifier
+                    self.settings.microphone_name = selection.name
                     self.config_store.save(self.settings)
         except Exception as exc:  # noqa: BLE001 - platform boundary
             self._toast(f"Microphone scan failed: {exc}")
