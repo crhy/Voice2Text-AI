@@ -111,6 +111,10 @@ def benchmark(
                 cancel_event=cancel,
                 on_chunk=lambda _chunk: None,
                 num_predict=max_tokens,
+                # The benchmark measures what the server reports for this
+                # request; it leaves retention to the server's own default
+                # instead of pinning one here.
+                keep_alive_seconds=None,
                 on_stats=stats.append,
             )
         except Exception as exc:  # noqa: BLE001 - re-raised on this thread
