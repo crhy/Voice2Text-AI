@@ -150,19 +150,10 @@ class AudioCapture:
         # node; refuse to open it rather than capture the machine's own audio.
         if selected is not None and is_monitor_source(selected.properties, selected.name):
             raise RuntimeError("The selected source is a monitor stream and cannot capture your voice.")
-        if selected is None and (device_id or device_name):
-            # Never fall back to autoaudiosrc here: on a PipeWire desktop that
-            # is usually the monitor of the default sink, i.e. the machine's
-            # own audio. Say what happened instead, before any pipeline exists.
-            raise RuntimeError("The microphone you chose is no longer on this machine. Pick one from the list.")
-        gst = _ensure_gstreamer()
-        if selected is not None:
-            source = selected.device.create_element(None)
-        else:
-            # autoaudiosrc picks a backend silently, so on a host with no audio
-            # backend at all the user would just see an empty microphone list. Say
-            # which distribution was detected and what was found before falling
-            # back to it.
+        if selected is None:
+            # On a host with no audio backend at all the user would just see an
+            # empty microphone list or a stale-choice error; say which
+            # distribution was detected and what was found before anything else.
             if not audio_backends().any_backend:
                 distribution = read_os_release(os_release_search_paths())
                 host = distribution.label or "a machine that reported no distribution in os-release"
@@ -171,6 +162,17 @@ class AudioCapture:
                     "ALSA devices), so Voice2Text AI cannot capture your voice here. "
                     "See docs/PLATFORM-SUPPORT.md for what this platform would need."
                 )
+            if device_id or device_name:
+                # Never fall back to autoaudiosrc here: on a PipeWire desktop that
+                # is usually the monitor of the default sink, i.e. the machine's
+                # own audio. Say what happened instead, before any pipeline exists.
+                raise RuntimeError("The microphone you chose is no longer on this machine. Pick one from the list.")
+        gst = _ensure_gstreamer()
+        if selected is not None:
+            source = selected.device.create_element(None)
+        else:
+            # autoaudiosrc picks a backend silently; the empty-backend host was
+            # already reported above, so this is the documented default source.
             source = gst.ElementFactory.make("autoaudiosrc")
         convert = gst.ElementFactory.make("audioconvert")
         resample = gst.ElementFactory.make("audioresample")
