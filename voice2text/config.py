@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .actions import normalize_ids
+
 
 # The continuation feature used to drive the OpenCode CLI; it drives pi now. These
 # are the settings keys of that earlier era, read once and carried over so a
@@ -66,6 +68,10 @@ class Settings:
     # user turns it on, and remembered turns age out after this many days.
     memory_enabled: bool = False
     memory_retention_days: int = 30
+    # Desktop actions the user has named by id (see voice2text/actions.py).
+    # Empty means nothing is allowed: the registry is deny-by-default, and an
+    # id it does not recognise is never accepted.
+    allowed_actions: list[str] = field(default_factory=list)
 
     def normalized(self) -> Settings:
         self.tts_rate = max(80, min(350, int(self.tts_rate)))
@@ -89,6 +95,10 @@ class Settings:
         self.pi_allowed_dirs = _clean_dirs(self.pi_allowed_dirs)
         self.memory_enabled = bool(self.memory_enabled)
         self.memory_retention_days = max(1, min(3650, int(self.memory_retention_days)))
+        # Drop ids this build's registry does not know, dedupe, sort: an old
+        # config.json without the key still loads, and a hand-edited one cannot
+        # smuggle in an action that does not exist.
+        self.allowed_actions = normalize_ids(self.allowed_actions)
         return self
 
 
