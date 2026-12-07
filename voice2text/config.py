@@ -62,6 +62,10 @@ class Settings:
     pi_allowed_dirs: list[str] = field(default_factory=list)
     pi_provider: str = ""
     pi_model: str = ""
+    # Consent for the local memory of what was said (issue #27): off until the
+    # user turns it on, and remembered turns age out after this many days.
+    memory_enabled: bool = False
+    memory_retention_days: int = 30
 
     def normalized(self) -> Settings:
         self.tts_rate = max(80, min(350, int(self.tts_rate)))
@@ -83,6 +87,8 @@ class Settings:
         self.pi_provider = self.pi_provider.strip()[:40]
         self.pi_model = self.pi_model.strip()[:80]
         self.pi_allowed_dirs = _clean_dirs(self.pi_allowed_dirs)
+        self.memory_enabled = bool(self.memory_enabled)
+        self.memory_retention_days = max(1, min(3650, int(self.memory_retention_days)))
         return self
 
 
