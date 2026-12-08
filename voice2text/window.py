@@ -1993,7 +1993,9 @@ class MainWindow(Adw.ApplicationWindow):
             scheme = Adw.ColorScheme.PREFER_LIGHT
         self.style_manager.set_color_scheme(scheme)
 
-    def show_preferences(self) -> None:
+    def _build_preferences_dialog(
+        self,
+    ) -> tuple[Adw.PreferencesDialog, Gtk.Button, Gtk.Button, dict[str, Gtk.Widget]]:
         dialog = Adw.PreferencesDialog()
         dialog.set_title("Preferences")
         if hasattr(dialog, "set_content_width"):
@@ -2100,7 +2102,7 @@ class MainWindow(Adw.ApplicationWindow):
         pi_group = Adw.PreferencesGroup(
             description=(
                 "Runs stay inside the directories you allow, are written to an audit log, "
-                "can be paused at any time, and never trust project-local files.",
+                "can be paused at any time, and never trust project-local files."
             ),
         )
         pi_page.add(pi_group)
@@ -2123,24 +2125,20 @@ class MainWindow(Adw.ApplicationWindow):
         project_row.set_text(self.settings.pi_project)
         pi_group.add(project_row)
 
-        dirs_row = Adw.EntryRow(
-            title="Allowed project directories",
-            subtitle="Separated by ':' — an empty list means nothing may be touched",
-        )
+        dirs_row = Adw.EntryRow(title="Allowed project directories")
+        # Adw.EntryRow has no subtitle property (measured on libadwaita 1.10),
+        # so the separator hint lives in the tooltip.
+        dirs_row.set_tooltip_text("Separated by ':' — an empty list means nothing may be touched")
         dirs_row.set_text(os.pathsep.join(self.settings.pi_allowed_dirs))
         pi_group.add(dirs_row)
 
-        model_row = Adw.EntryRow(
-            title="pi model",
-            subtitle="as pi names it — blank uses its default",
-        )
+        model_row = Adw.EntryRow(title="pi model")
+        model_row.set_tooltip_text("as pi names it — blank uses its default")
         model_row.set_text(self.settings.pi_model)
         pi_group.add(model_row)
 
-        provider_row = Adw.EntryRow(
-            title="pi provider",
-            subtitle="only needed when the model name is ambiguous",
-        )
+        provider_row = Adw.EntryRow(title="pi provider")
+        provider_row.set_tooltip_text("only needed when the model name is ambiguous")
         provider_row.set_text(self.settings.pi_provider)
         pi_group.add(provider_row)
         dialog.add(pi_page)
@@ -2176,65 +2174,85 @@ class MainWindow(Adw.ApplicationWindow):
         voice_group.add(rate_row)
         dialog.add(voice_page)
 
-        dialog.connect(
-            "closed",
-            self._save_preferences,
-            appearance_row,
-            whisper_row,
-            mic_row,
-            ai_row,
-            endpoint_row,
-            auto_speak_row,
-            wake_word_row,
-            voice_row,
-            rate_row,
-            enabled_row,
-            auto_row,
-            project_row,
-            dirs_row,
-            model_row,
+        # Adw.PreferencesDialog has no button bar of its own (measured on
+        # libadwaita 1.10: no response API, only close()), so the explicit
+        # Apply/OK live in a trailing page, same ActionRow+suffix pattern as
+        # the Install and Manage rows above.
+        actions_page = Adw.PreferencesPage(title="Actions", icon_name="document-save-symbolic")
+        actions_page.set_description("Apply saves the choices and keeps this window open; OK saves and closes it.")
+        actions_group = Adw.PreferencesGroup()
+        actions_page.add(actions_group)
+        save_row = Adw.ActionRow(
+            title="Save your changes",
+            subtitle="Closing the window also saves",
         )
+        apply_button = Gtk.Button(label="Apply", valign=Gtk.Align.CENTER)
+        ok_button = Gtk.Button(label="OK", valign=Gtk.Align.CENTER)
+        save_row.add_suffix(apply_button)
+        save_row.add_suffix(ok_button)
+        actions_group.add(save_row)
+        dialog.add(actions_page)
+
+        rows: dict[str, Gtk.Widget] = {
+            "appearance": appearance_row,
+            "whisper": whisper_row,
+            "mic": mic_row,
+            "ai": ai_row,
+            "endpoint": endpoint_row,
+            "auto_speak": auto_speak_row,
+            "wake_word": wake_word_row,
+            "voice": voice_row,
+            "rate": rate_row,
+            "enabled": enabled_row,
+            "auto": auto_row,
+            "project": project_row,
+            "dirs": dirs_row,
+            "model": model_row,
+            "provider": provider_row,
+        }
+
+        def apply_preferences(_button) -> None:
+            self._commit_preferences(rows)
+            self._toast("Preferences saved.")
+
+        def ok_preferences(_button) -> None:
+            self._commit_preferences(rows)
+            dialog.close()
+
+        apply_button.connect("clicked", apply_preferences)
+        ok_button.connect("clicked", ok_preferences)
+        dialog.connect("closed", self._save_preferences, rows)
+        return dialog, apply_button, ok_button, rows
+
+    def show_preferences(self) -> None:
+        dialog, _apply_button, _ok_button, _rows = self._build_preferences_dialog()
         dialog.present(self)
 
-    def _save_preferences(
-        self,
-        _dialog,
-        appearance_row,
-        whisper_row,
-        mic_row,
-        ai_row,
-        endpoint_row,
-        auto_speak_row,
-        wake_word_row,
-        voice_row,
-        rate_row,
-        enabled_row,
-        auto_row,
-        project_row,
-        dirs_row,
-        model_row,
-    ) -> None:
-        new_whisper = WHISPER_MODELS[whisper_row.get_selected()]
+    def _save_preferences(self, _dialog, rows) -> None:
+        self._commit_preferences(rows)
+
+    def _commit_preferences(self, rows) -> None:
+        new_whisper = WHISPER_MODELS[rows["whisper"].get_selected()]
         if self.devices:
-            device = self.devices[min(mic_row.get_selected(), len(self.devices) - 1)]
+            device = self.devices[min(rows["mic"].get_selected(), len(self.devices) - 1)]
             self.settings.microphone_id = device.identifier
             self.settings.microphone_name = device.name
         if self.ollama_models:
-            self.settings.ollama_model = self.ollama_models[min(ai_row.get_selected(), len(self.ollama_models) - 1)]
-        self.settings.ollama_url = endpoint_row.get_text().strip()
-        self.settings.auto_speak = auto_speak_row.get_active()
-        self.settings.wake_word = wake_word_row.get_text().strip()
-        self.settings.appearance = APPEARANCE_VALUES[appearance_row.get_selected()]
-        self.settings.tts_voice = TTS_VOICES[voice_row.get_selected()][1]
-        self.settings.tts_rate = int(rate_row.get_value())
-        self.settings.pi_enabled = enabled_row.get_active()
-        self.settings.pi_auto_run = auto_row.get_active()
-        self.settings.pi_project = project_row.get_text().strip()
+            self.settings.ollama_model = self.ollama_models[min(rows["ai"].get_selected(), len(self.ollama_models) - 1)]
+        self.settings.ollama_url = rows["endpoint"].get_text().strip()
+        self.settings.auto_speak = rows["auto_speak"].get_active()
+        self.settings.wake_word = rows["wake_word"].get_text().strip()
+        self.settings.appearance = APPEARANCE_VALUES[rows["appearance"].get_selected()]
+        self.settings.tts_voice = TTS_VOICES[rows["voice"].get_selected()][1]
+        self.settings.tts_rate = int(rows["rate"].get_value())
+        self.settings.pi_enabled = rows["enabled"].get_active()
+        self.settings.pi_auto_run = rows["auto"].get_active()
+        self.settings.pi_project = rows["project"].get_text().strip()
         self.settings.pi_allowed_dirs = [
-            part.strip() for part in dirs_row.get_text().split(os.pathsep) if part.strip()
+            part.strip() for part in rows["dirs"].get_text().split(os.pathsep) if part.strip()
         ]
-        self.settings.pi_model = model_row.get_text().strip()
-        self.settings.pi_provider = provider_row.get_text().strip()
+        self.settings.pi_model = rows["model"].get_text().strip()
+        self.settings.pi_provider = rows["provider"].get_text().strip()
         self.config_store.save(self.settings)
         self._apply_appearance()
         self.pi_button.set_sensitive(self.settings.pi_enabled)
