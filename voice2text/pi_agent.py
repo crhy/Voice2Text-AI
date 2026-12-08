@@ -45,7 +45,7 @@ import subprocess
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # The command shape this app emits, fixed by ``pi --help``:
@@ -532,8 +532,6 @@ def run_continuation(
                 process.wait(timeout=5)
             except (subprocess.TimeoutExpired, OSError):
                 pass
-        except OSError:
-            pass
 
     try:
         stdout, stderr = process.communicate(timeout=10)
@@ -639,7 +637,7 @@ class PlanStore:
     ) -> dict:
         """Append one checkpoint for a finished step and persist it."""
         entry = {
-            "when": when or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "when": when or datetime.now(UTC).isoformat(timespec="seconds"),
             "project": str(project),
             "step": str(step).strip()[:200],
             "status": str(status)[:40],
@@ -691,7 +689,7 @@ class AuditLog:
     def record(self, event: str, *, argv: Sequence[str] = (), detail: str = "") -> str:
         """Append one line and return it."""
         self._migrate_legacy()
-        line = f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {event}"
+        line = f"{datetime.now(UTC).isoformat(timespec='seconds')} {event}"
         if argv:
             line += f" argv={_redact(argv)}"
         if detail:

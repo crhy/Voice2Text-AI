@@ -10,7 +10,6 @@ import pytest
 
 from voice2text import pi_agent
 
-
 SESSION_ID = "11111111-2222-4444-8888-555555555555"
 
 
@@ -36,7 +35,7 @@ def pi_events(
         {"type": "message_start", "message": {"role": "user", "content": "next step"}},
         {"type": "message_end", "message": {"role": "user", "content": "next step"}},
     ]
-    for index, text in enumerate(replies):
+    for _index, text in enumerate(replies):
         events.extend(
             [
                 {"type": "message_start", "message": {"role": "assistant", "content": []}},

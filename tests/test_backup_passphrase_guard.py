@@ -312,7 +312,7 @@ def test_decrypt_file_failure_message(
 @pytest.mark.skipif(not GPG_AVAILABLE, reason="gpg not installed")
 def test_gpg_real_roundtrip_offline(tmp_path: Path) -> None:
     src = tmp_path / "secret.txt"
-    src.write_bytes("hello g4g world".encode("utf-8"))
+    src.write_bytes(b"hello g4g world")
     enc = tmp_path / "secret.txt.gpg"
     out = tmp_path / "restored.txt"
     _encrypt_file(src, enc, "round-trip-pass")

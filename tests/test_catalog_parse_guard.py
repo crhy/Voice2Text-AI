@@ -10,10 +10,10 @@ from voice2text.catalog import (
     CatalogCache,
     CatalogUnavailable,
     LibraryTag,
-    refresh_and_cache,
     _describe,
     _version_key,
     _visible_text,
+    refresh_and_cache,
 )
 from voice2text.hardware import ModelSuggestion
 

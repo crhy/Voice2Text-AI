@@ -40,7 +40,6 @@ from voice2text.backup import (
     _write_tar_item,
 )
 
-
 # --- _gpg_binary -----------------------------------------------------------
 
 

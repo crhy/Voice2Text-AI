@@ -6,10 +6,10 @@ from unittest.mock import patch
 
 import voice2text.hardware as hardware
 from voice2text.hardware import (
-    ModelSuggestion,
-    _fits,
     _HEADROOM_FACTOR,
     _HEADROOM_FLOOR_GB,
+    ModelSuggestion,
+    _fits,
     _nvidia_vram_gb,
     _rocm_vram_gb,
     _sysfs_amdgpu_vram_gb,

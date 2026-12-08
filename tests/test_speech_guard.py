@@ -8,10 +8,9 @@ import threading
 import types
 
 import pytest
+from gi.repository import Gst  # noqa: E402
 
 import voice2text.speech as speech  # calls gi.require_version("Gst", "1.0")
-
-from gi.repository import Gst  # noqa: E402
 
 
 # --------------------------------------------------------------------- helpers

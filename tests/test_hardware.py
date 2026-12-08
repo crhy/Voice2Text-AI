@@ -8,9 +8,9 @@ import voice2text.hardware as hardware
 from voice2text.hardware import (
     _nvidia_smi_command,
     context_tokens,
-    hardware_limit,
     detect_gpu_vram_gb,
     detect_system_ram_gb,
+    hardware_limit,
     sample_gpu_usage,
     suggest_models,
 )

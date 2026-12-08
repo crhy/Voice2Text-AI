@@ -9,7 +9,6 @@ from typing import Any
 
 from .actions import normalize_ids
 
-
 # The continuation feature used to drive the OpenCode CLI; it drives pi now. These
 # are the settings keys of that earlier era, read once and carried over so a
 # user's existing choices are not lost.

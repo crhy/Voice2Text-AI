@@ -23,8 +23,8 @@ from .actions import (  # noqa: E402
     Match,
     actions_for,
     allowed,
-    available_apps,
     availability_text,
+    available_apps,
     describe,
     grant,
     granted,
@@ -39,8 +39,8 @@ from .conversation import ConversationController  # noqa: E402
 from .diagnostics import speed_sentence  # noqa: E402
 from .dictation import DictationController  # noqa: E402
 from .hardware import (  # noqa: E402
-    GpuUsage,
     MODEL_CATALOG,
+    GpuUsage,
     context_tokens,
     detect_available_model_memory_gb,
     hardware_limit,
