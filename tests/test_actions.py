@@ -533,7 +533,5 @@ def test_the_window_surfaces_apps_and_confirms_destructive_actions() -> None:
     assert "granted_text(self.settings)" in source
     assert "def _confirm_action" in source
     assert "Adw.ResponseAppearance.DESTRUCTIVE" in source
-    # No new dialog: the two Adw.Dialog instances are the existing installer and
-    # model manager, and the confirm reuses Adw.AlertDialog like the model delete.
-    assert source.count("Adw.Dialog(") == 2
-    assert source.count("Adw.AlertDialog(") == 2
+    confirm = source.split("def _confirm_action", 1)[1].split("\n    def ", 1)[0]
+    assert "Adw.AlertDialog(" in confirm

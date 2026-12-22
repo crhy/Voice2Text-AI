@@ -187,6 +187,16 @@ for Windows, macOS and Android.
 - [eSpeak NG](https://github.com/espeak-ng/espeak-ng) for offline speech
 - GTK 4, libadwaita, and GStreamer
 
+## Suggested next steps
+
+- Release what is on `main`: it holds everything finished since 0.5.1 (programmable actions, wake name and follow-ups,
+  agent continuation, backups, local memory, GPU diagnostics, the microphone fixes).
+- Check a real Ollama install and its Cancel button on a machine without Ollama, both native and as a Flatpak.
+- Tool use inside other apps (GIMP, Blender, LibreOffice) through MCP is still only an availability check (#23).
+- Windows, macOS and Android need their own audio, packaging and permission work (#2, #10);
+  see [docs/PLATFORM-SUPPORT.md](docs/PLATFORM-SUPPORT.md). [Voxa](https://github.com/crhy/voxa) is the more advanced
+  assistant, so weigh new assistant features there first.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
