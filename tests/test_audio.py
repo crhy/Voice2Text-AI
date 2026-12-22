@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from voice2text.audio import AudioCapture, AudioDevice, _stable_field, is_monitor_source
+from voice2text.platform_support import AudioBackends
+
+
+@pytest.fixture(autouse=True)
+def a_machine_with_sound(monkeypatch) -> None:
+    """These tests are about choosing a source; a CI runner has no audio at all."""
+    monkeypatch.setattr("voice2text.audio.audio_backends", lambda: AudioBackends(pulseaudio=True))
 
 
 class FakeGstProperties(dict):
